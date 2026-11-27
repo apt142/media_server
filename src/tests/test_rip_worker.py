@@ -619,6 +619,52 @@ class UnreadableDiscTests(RipWorkerTestCase):
 
         self.assertIn("messages are above", outcome.message)
 
+    def test_a_disc_that_gave_up_only_its_extras_is_held_rather_than_queued(self):
+        """Plex reads a folder of extras with no film in it as nothing at all.
+
+        Before extras were ripped this disc produced no files and said so. Now
+        the featurettes still come off, so without this it would report a tidy
+        success for a disc that never handed over the film.
+        """
+        worker = self._worker(
+            makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=(0,)
+        )
+
+        outcome = worker.rip_disc_in_drive()
+
+        job = self.catalog.job_with_id(outcome.job_id)
+        self.assertEqual(job.state, JobState.NEEDS_REVIEW)
+        self.assertIn("would not decrypt", outcome.message)
+
+    def test_a_held_job_is_not_picked_up_by_the_encoder(self):
+        worker = self._worker(
+            makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=(0,)
+        )
+
+        worker.rip_disc_in_drive()
+
+        self.assertIsNone(self.catalog.claim_next_for_encoding())
+
+    def test_a_disc_that_gave_up_the_film_is_queued_as_usual(self):
+        """Losing an extra is not worth holding a job over."""
+        worker = self._worker(
+            makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=(1,)
+        )
+
+        outcome = worker.rip_disc_in_drive()
+
+        job = self.catalog.job_with_id(outcome.job_id)
+        self.assertEqual(job.state, JobState.STAGED)
+
+    def test_a_tv_disc_missing_episodes_is_still_queued(self):
+        """Episodes carry no roles, so none of this applies to a show."""
+        worker = self._worker(makemkv_fixtures.TV_DVD, unreadable_title_ids=(0,))
+
+        outcome = worker.rip_disc_in_drive()
+
+        job = self.catalog.job_with_id(outcome.job_id)
+        self.assertEqual(job.state, JobState.STAGED)
+
     def test_a_failed_rip_leaves_nothing_behind_in_staging(self):
         worker = self._worker(
             makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=self.NOTHING_WILL_RIP

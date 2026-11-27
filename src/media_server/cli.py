@@ -60,7 +60,7 @@ STATE_DESCRIPTIONS = {
     JobState.ENCODED: "transcoded, waiting for the library drive",
     JobState.DELIVERED: "finished and delivered",
     JobState.FAILED: "failed, needs attention",
-    JobState.NEEDS_REVIEW: "could not be identified, needs a decision",
+    JobState.NEEDS_REVIEW: "ripped incompletely, needs a decision",
 }
 
 

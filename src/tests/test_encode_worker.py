@@ -4,6 +4,7 @@ from pathlib import Path
 
 from media_server.configuration import Configuration
 from media_server.encode_worker import EncodeWorker, raw_files_in
+from media_server.file_names import title_folder_name
 from media_server.job_catalog import JobCatalog, JobState, RippedDisc
 
 
@@ -59,13 +60,16 @@ class EncodeWorkerTestCase(unittest.TestCase):
             announce=self.announced_lines.append,
         )
 
-    def _stage_job(self, raw_file_count: int = 1, **overrides) -> int:
+    def _stage_job(
+        self, raw_file_count: int = 1, first_title_id: int = 0, **overrides
+    ) -> int:
         """A ripped disc sitting in staging, waiting to be transcoded."""
         disc_label = overrides.get("disc_label", "THE_MATRIX")
         staged_path = self.configuration.staging_root / "raw" / disc_label
 
-        for title_id in range(raw_file_count):
-            title_path = staged_path / f"title-{title_id:02d}"
+        title_ids = range(first_title_id, first_title_id + raw_file_count)
+        for title_id in title_ids:
+            title_path = staged_path / title_folder_name(title_id)
             title_path.mkdir(parents=True)
             (title_path / f"title_t{title_id:02d}.mkv").write_bytes(b"r" * 2048)
 
@@ -280,6 +284,23 @@ class RawFileOrderingTests(EncodeWorkerTestCase):
         self.assertEqual(
             [raw_file.name for raw_file in raw_files],
             ["title_t00.mkv", "title_t01.mkv", "title_t02.mkv"],
+        )
+
+    def test_disc_order_survives_the_jump_from_two_digits_to_three(self):
+        """Sorting is done on the folder name, so the padding is what holds it.
+
+        At two digits, title-100 sorts between title-1 and title-2 and every
+        file after it is named after some other title's job. A Blu-ray buried
+        in decoy playlists really does run past a hundred titles.
+        """
+        job_id = self._stage_job(raw_file_count=4, first_title_id=98)
+        staged_path = self.catalog.job_with_id(job_id).staged_path
+
+        raw_files = raw_files_in(staged_path)
+
+        self.assertEqual(
+            [raw_file.parent.name for raw_file in raw_files],
+            ["title-098", "title-099", "title-100", "title-101"],
         )
 
     def test_a_folder_that_is_not_there_reads_as_no_files(self):

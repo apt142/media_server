@@ -23,7 +23,7 @@ from .disc_classifier import (
 )
 from .disc_contents import PlannedTitle, plan_film_contents, without_repeated_titles
 from .disc_drive import DiscDrive
-from .file_names import safe_file_component
+from .file_names import safe_file_component, title_folder_name
 from .job_catalog import Job, JobCatalog, JobState, RippedDisc
 from .film_lookup import FilmLookup
 from .makemkv import (
@@ -582,19 +582,33 @@ class RipWorker:
                 )
             )
 
-        job_id = self.catalog.record_ripped_disc(
-            self._ripped_disc_for(disc_scan, verdict, staged_path, attempt)
-        )
+        ripped_disc = self._ripped_disc_for(disc_scan, verdict, staged_path, attempt)
+        job_id = self.catalog.record_ripped_disc(ripped_disc)
         self._eject()
 
         return RipOutcome(
-            message=(
-                f"Ripped {len(attempt.ripped_files)} title(s) as job #{job_id}. "
-                f"{self._where_the_disc_is()} and the transcode is queued."
-            ),
+            message=self._rip_message(job_id, attempt, ripped_disc),
             job_id=job_id,
             is_ripped=True,
             ripped_files=attempt.ripped_files,
+        )
+
+    def _rip_message(
+        self, job_id: int, attempt: RipAttempt, ripped_disc: RippedDisc
+    ) -> str:
+        title_count = len(attempt.ripped_files)
+        if not ripped_disc.is_needing_review:
+            return (
+                f"Ripped {title_count} title(s) as job #{job_id}. "
+                f"{self._where_the_disc_is()} and the transcode is queued."
+            )
+
+        return (
+            f"The film would not decrypt, but {title_count} of its extra(s) did. "
+            f"{self._where_the_disc_is()}, and job #{job_id} is being held rather "
+            "than transcoded: extras with no film to sit beside are invisible in "
+            "Plex. Try the disc again with --again, or --try-harder, or drop the "
+            f"job with: ./media-server forget {job_id}"
         )
 
     def _rip_titles(
@@ -613,7 +627,7 @@ class RipWorker:
         for planned in planned_titles:
             title = planned.title
             self.announce(f"Reading {title.describe()}")
-            title_path = staged_path / f"title-{title.title_id:02d}"
+            title_path = staged_path / title_folder_name(title.title_id)
 
             rip_result = reader.rip_title(title.title_id, title_path)
             if not rip_result.is_ripped:
@@ -652,6 +666,7 @@ class RipWorker:
             disc_label=disc_scan.disc_label,
             media_kind=verdict.media_kind,
             staged_path=staged_path,
+            is_needing_review=self._is_missing_the_film(verdict, attempt),
             title=title,
             year=self._release_year_for(title, verdict),
             part_number=self._part_number_for(disc_scan, verdict),
@@ -665,6 +680,25 @@ class RipWorker:
             ),
             episode_count=len(attempt.ripped_files),
         )
+
+    def _is_missing_the_film(
+        self, verdict: DiscVerdict, attempt: RipAttempt
+    ) -> bool:
+        """Whether a film disc gave up its extras but not the film itself.
+
+        Before extras were ripped, a film that would not decrypt meant no files
+        at all and the rip said so. Now the featurettes still come off, and the
+        rip would otherwise report two titles and a queued transcode for a disc
+        that did not hand over the one thing anybody wanted.
+
+        Worse than the wrong message is where it ends up: Plex reads a folder
+        with extras and no film as nothing at all, so the files would be
+        delivered and never appear. Holding the job for review keeps it out of
+        the encode queue until somebody decides whether to try the disc again.
+        """
+        if verdict.is_show or not attempt.ripped_roles:
+            return False
+        return all(role.is_extra for role in attempt.ripped_roles)
 
     def _title_roles_for(
         self, verdict: DiscVerdict, attempt: RipAttempt

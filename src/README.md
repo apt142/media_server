@@ -514,6 +514,42 @@ A show records no roles. Episodes are placed by episode number, so a row of
 empty roles would be a plan that says nothing while looking like one that says
 something.
 
+The staging folders are `title-000`, `title-001` and so on, and the width of
+that number is load bearing. `raw_files_in` sorts the folder names rather than
+the numbers in them, so at two digits `title-100` sorts between `title-1` and
+`title-2` and every file after it is named after some other title's job. A
+Blu-ray buried in decoy playlists really does run past a hundred titles.
+`TITLE_NUMBER_DIGITS` is the one place that decides it, and a test pins the
+99-to-100 boundary so narrowing it fails rather than quietly reshuffling a
+library.
+
+### A film that will not decrypt, on a disc whose extras will
+
+Ripping extras introduced a failure that could not happen before. A film that
+would not decrypt used to mean no files at all, and the rip said so. Now the
+featurettes still come off, so the same disc would report two titles ripped
+and a transcode queued, for a disc that never handed over the one thing
+anybody wanted.
+
+The end state is worse than the message. Plex reads a folder holding extras
+and no film as nothing at all, so those files would be transcoded, delivered,
+and never appear anywhere.
+
+So a film job whose every ripped title is an extra is recorded as
+`NEEDS_REVIEW` instead of `STAGED`. That keeps it out of the encode queue,
+puts it in `attention`, and says what the choices are:
+
+```
+The film would not decrypt, but 2 of its extra(s) did. The disc is out, and
+job #4 is being held rather than transcoded: extras with no film to sit beside
+are invisible in Plex. Try the disc again with --again, or --try-harder, or
+drop the job with: ./media-server forget 4
+```
+
+Losing an extra is not worth holding a job over, and a TV disc never is: a
+show carries no roles, and a disc missing an episode is still a disc worth
+transcoding.
+
 ### Subtitles are decided at rip time and remembered
 
 ```sh

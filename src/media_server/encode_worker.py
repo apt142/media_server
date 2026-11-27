@@ -153,8 +153,15 @@ class EncodeWorker:
 def raw_files_in(staged_path: Path) -> list[Path]:
     """The rips waiting in one staging folder, in the order they were ripped.
 
-    Sorting matters for TV: the folders are named after the title ids, so
-    sorting by path keeps episodes in the order they sit on the disc.
+    Order is load bearing, not cosmetic. Episodes are numbered from it, and a
+    film's files are matched against what the rip decided each one was, so a
+    list out of order renames everything after the first title it disagrees
+    about.
+
+    It holds because the folders are named after the title ids and the ids are
+    padded to TITLE_NUMBER_DIGITS, which is what makes sorting the names give
+    the same answer as sorting the numbers. Narrow the padding and title 100
+    sorts between title 1 and title 2.
     """
     if not staged_path.is_dir():
         return []
