@@ -551,6 +551,26 @@ class RipCommandTests(CommandLineTestCase):
     def test_they_can_be_turned_off_for_a_disc_that_does_not_want_them(self):
         self.assertFalse(self._subtitle_answer_recorded_by("rip --no-subtitles"))
 
+    def _title_roles_recorded_by(self, command: str):
+        self._write_configuration_file()
+        self._run_with_disc(command, makemkv_fixtures.DOUBLE_FEATURE_DVD)
+
+        configuration = Configuration(
+            staging_root=self.staging_root, library_root=self.library_root
+        )
+        with JobCatalog(configuration.catalog_path) as catalog:
+            return catalog.job_with_id(1).title_roles
+
+    def test_a_plain_rip_treats_the_second_feature_length_title_as_an_extra(self):
+        roles = self._title_roles_recorded_by("rip")
+
+        self.assertEqual([role.is_extra for role in roles], [True, False])
+
+    def test_double_feature_treats_both_as_films(self):
+        roles = self._title_roles_recorded_by("rip --double-feature")
+
+        self.assertEqual([role.feature_number for role in roles], [1, 2])
+
 
 class EncodeCommandTests(CommandLineTestCase):
     def _run_encode(self, *extra_arguments: str) -> tuple[int, str]:

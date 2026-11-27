@@ -131,7 +131,7 @@ ever grows, and status is for seeing what is moving right now.
 | Command | What it does |
 |---|---|
 | `watch` | Rips every disc put in the drive, until stopped |
-| `rip` | Rips the disc in the drive, records the job, ejects the disc. `--again` redoes a disc already ripped, `--as-show`/`--as-film` overrule what it looks like, `--title`/`--season` name it |
+| `rip` | Rips the disc in the drive, records the job, ejects the disc. `--again` redoes a disc already ripped, `--double-feature` says the disc holds two films, `--as-show`/`--as-film` overrule what it looks like, `--title`/`--season` name it |
 | `scan` | Says what the disc is and lists its titles, without ripping |
 | `encode` | Transcodes the ripped backlog and delivers it. `--one` does a single job, `--forever` keeps going |
 | `status` | Both folders, free space on each, backlog size, queue depth |
@@ -182,35 +182,75 @@ without touching the disc otherwise — the equivalent of the old
 
 ### What gets ripped
 
-On a **film** disc, every title running longer than 65 minutes — not just the
-longest one. Double features are common, and nothing on a disc reliably
-separates two films from one film and its commentary cut. Taking both costs a
-file you delete in a second; taking one costs a film that was never ripped and
-that you will not notice is missing until you want it.
+On a **film** disc: the film, plus everything on the disc worth keeping beside
+it. A commentary version and the featurettes land inside the film's own folder
+using Plex's naming for extras, so the library holds one District 9 with its
+extras attached rather than several District 9s you have to tell apart by
+playing them.
 
-Two flags adjust that when you already know what is on the disc:
+```
+Movies/District 9 (2009)/District 9 (2009).mkv
+Movies/District 9 (2009)/Other/Commentary.mkv
+Movies/District 9 (2009)/Behind The Scenes/Title 02 (42m).mkv
+Movies/District 9 (2009)/Featurettes/Title 05 (12m).mkv
+```
+
+The decision for each title is made from three numbers — how long it runs, how
+big it is, and whether MakeMKV flagged it as the main feature — because that is
+everything a scan carries. Nothing on the disc says "Deleted Scenes".
+
+| What the title looks like | What it is taken as |
+|---|---|
+| MakeMKV's main-feature flag, else the longest | the film |
+| The film's length, within three seconds | `Other/Commentary` |
+| 65 minutes or more, but not the film's length | `Other/Feature Length Title NN` |
+| 30 minutes to 65 | `Behind The Scenes/` |
+| 5 minutes to 30 | `Featurettes/` |
+| Under 5 minutes | left on the disc |
+
+Two titles of the same length are told apart by **size**: the commentary
+version is the same picture with another audio track laid over it, so it is
+always the larger file. Deciding on length instead let two seconds of closing
+logo choose which District 9 went into the library as the film.
+
+The five minute floor is what keeps menu loops, studio stings and FBI warnings
+out. It also drops trailers, which are not worth the shelf space.
+
+Extras are named with their runtime — `Title 05 (12m)` — because that is the
+only thing that distinguishes one from another without playing it. Rename them
+in the library whenever you like; Plex reads the folder, not the file name.
+
+Three flags adjust all of this when you already know what is on the disc:
 
 ```sh
-./media-server rip --main-feature-only   # take one film, the old behaviour
-./media-server rip --min-minutes 90      # raise the bar for what counts
+./media-server rip --double-feature      # two films, not a film and a commentary
+./media-server rip --main-feature-only   # the film alone, no extras
+./media-server rip --min-minutes 90      # raise the bar for what counts as a film
 ```
 
-With `--main-feature-only`, MakeMKV's own feature flag wins when its playlist
-detection worked, and otherwise the longest title does. Length beats file size
-there, because a commentary or bonus-angle cut runs as long as the film but
-carries more audio, so "biggest file" picks the wrong one.
-
-When a disc does yield two films, they go into the library as **separate
-movies** rather than two parts of one:
+**`--double-feature` is the one worth remembering.** Without it, a second title
+of film length is read as the commentary version or an alternate cut and filed
+as an extra. That is the right guess nearly always, but a disc really holding
+two films gets the second one buried in the first one's extras, so the rip says
+so rather than letting it pass:
 
 ```
-Movies/Iron Man 2 And Thor - feature1/Iron Man 2 And Thor - feature1.mp4
-Movies/Iron Man 2 And Thor - feature2/Iron Man 2 And Thor - feature2.mp4
+Title 01 runs past 65 minutes, so this could be a film rather than an extra.
+If the disc really holds two films, rip it again with --double-feature.
+```
+
+With the flag, every feature-length title becomes a movie of its own:
+
+```
+Movies/Iron Man 2 And Thor - feature1/Iron Man 2 And Thor - feature1.mkv
+Movies/Iron Man 2 And Thor - feature2/Iron Man 2 And Thor - feature2.mkv
 ```
 
 Sharing a folder is what makes Plex stack files into one long film, so they get
 one each. They are numbered in disc order, which is what lets you tell them
-apart: play a few seconds of each and rename.
+apart: play a few seconds of each and rename. No extras come off a disc read
+this way, because an extra belongs to one of the two films and nothing in a
+scan says which.
 
 On a **TV** disc, every title of episode length. Anything shorter is a menu
 loop or a trailer and is left behind.
@@ -262,12 +302,12 @@ Taking both put A New Hope in the library three times. Because the copies land
 in one folder as `- part1`, `- part2` and `- part3`, Plex stacks them and plays
 them back to back, so the film appears to restart after the credits.
 
-Feature-length titles matching **to the exact second and the exact byte** are
-treated as one film, and the first is taken:
+Titles matching **to the exact second and the exact byte** are treated as one,
+and the first is taken:
 
 ```
 Skipping 2 title(s) that match another to the second and to the byte, so the
-disc is offering the same film more than once.
+disc is offering the same thing more than once.
 ```
 
 Both halves of that rule are load-bearing.
@@ -287,10 +327,12 @@ TITLE  LENGTH     SIZE      SOURCE         FLAG   NAME
 ```
 
 Matching on runtime alone collapsed those to one, and "keep the largest"
-then reliably kept the commentary and threw the film away. Nothing in a scan
-says which is which, so both are ripped and the choice is left to whoever
-watches them. An extra file is deleted in a second; a film nobody ripped is
-not missed until it is wanted.
+then reliably kept the commentary and threw the film away. Both are kept: the
+smaller as the film, the larger as `Other/Commentary` beside it.
+
+A title whose size the scan did not report matches nothing, not even another
+title of unknown size. Two unrelated eight minute featurettes would otherwise
+look like the same featurette twice.
 
 ### When a disc stops the drive part way through
 
@@ -442,6 +484,36 @@ Anything not on this list falls back to pointing at the raw messages. Guessing
 at wording MakeMKV might use would mean confidently naming the wrong cause,
 which sends you off fixing something that was never broken.
 
+### What each ripped file is, remembered from rip to delivery
+
+The rip is the only part of the pipeline that ever sees the disc, so it is the
+only part that can say which file is the film and which is the making-of. The
+transcode happens hours later and delivery later still, so that answer is
+written into the job's `title_roles` column rather than worked out a second
+time from the files, which by then carry nothing but a title number.
+
+`TitleRole` is deliberately small — a Plex extras folder, a name, and a feature
+number — and lives in its own module so neither side has to import the other:
+the catalogue stores one without knowing what MakeMKV is, and `library_layout`
+builds a path from one without knowing what a disc is.
+
+The plan is matched against the files **by position**, so it is only used when
+there is one of each. A plan that disagrees about how many files there are is a
+plan about some other rip, and following it would rename everything after the
+first disagreement. The fallback is what the pipeline did before any of this
+existed: one file is the film, several are a double feature. That is the right
+reading of a job recorded by an older version, where a second feature-length
+title was the only reason to produce a second file at all.
+
+Keeping the two lists in step is why `RipAttempt` records a role alongside each
+file rather than beside the planned titles. A title that will not decrypt is
+skipped, and appending to only one of the two lists would shift every role
+after it and name the making-of after the film.
+
+A show records no roles. Episodes are placed by episode number, so a row of
+empty roles would be a plan that says nothing while looking like one that says
+something.
+
 ### Subtitles are decided at rip time and remembered
 
 ```sh
@@ -502,7 +574,8 @@ bitmaps into SRT text. Nothing here does that yet; see the root README.
 
 ### Adding a column to a catalogue that already has jobs
 
-`is_keeping_subtitles` arrived after the catalogue had hundreds of jobs in it.
+`is_keeping_subtitles` and `title_roles` both arrived after the catalogue had
+hundreds of jobs in it.
 `CREATE TABLE IF NOT EXISTS` does nothing to a table that already exists, so
 `ADDED_COLUMNS` lists the columns added since and `_add_missing_columns` checks
 `PRAGMA table_info` on every open and issues the `ALTER TABLE`. Anything added

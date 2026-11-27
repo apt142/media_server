@@ -3,6 +3,7 @@ from pathlib import Path
 
 from media_server.job_catalog import Job, JobState
 from media_server.library_layout import destinations_for
+from media_server.title_roles import TitleRole
 
 
 def build_job(**overrides) -> Job:
@@ -100,6 +101,80 @@ class FilmLayoutTests(unittest.TestCase):
         destinations = destinations_for(split_film, source_count=1, extension="mp4")
 
         self.assertTrue(destinations[0].name.endswith("- part2.mp4"))
+
+
+class ExtrasLayoutTests(unittest.TestCase):
+    """Plex reads the subfolder name, so these spellings are not ours to pick."""
+
+    THE_FILM = TitleRole()
+    COMMENTARY = TitleRole(extra_folder="Other", extra_name="Commentary")
+    FEATURETTE = TitleRole(extra_folder="Featurettes", extra_name="Title 07 (12m)")
+
+    def test_an_extra_lands_inside_the_films_own_folder(self):
+        job = build_job(title_roles=(self.THE_FILM, self.COMMENTARY))
+
+        destinations = destinations_for(job, source_count=2, extension="mkv")
+
+        self.assertEqual(
+            destinations,
+            [
+                Path("Movies/The Matrix (1999)/The Matrix (1999).mkv"),
+                Path("Movies/The Matrix (1999)/Other/Commentary.mkv"),
+            ],
+        )
+
+    def test_extras_of_different_kinds_get_their_own_subfolders(self):
+        job = build_job(
+            title_roles=(self.THE_FILM, self.COMMENTARY, self.FEATURETTE)
+        )
+
+        destinations = destinations_for(job, source_count=3, extension="mkv")
+
+        self.assertEqual(
+            destinations[2],
+            Path("Movies/The Matrix (1999)/Featurettes/Title 07 (12m).mkv"),
+        )
+
+    def test_a_disc_read_as_two_films_still_gets_a_folder_each(self):
+        job = build_job(
+            title_roles=(
+                TitleRole(feature_number=1),
+                TitleRole(feature_number=2),
+            )
+        )
+
+        destinations = destinations_for(job, source_count=2, extension="mkv")
+
+        self.assertNotEqual(destinations[0].parent, destinations[1].parent)
+        self.assertTrue(destinations[0].name.endswith("- feature1.mkv"))
+
+    def test_a_plan_that_does_not_match_the_files_is_ignored(self):
+        """A plan about some other rip would rename everything after it."""
+        job = build_job(title_roles=(self.THE_FILM, self.COMMENTARY))
+
+        destinations = destinations_for(job, source_count=3, extension="mkv")
+
+        self.assertEqual(len(destinations), 3)
+        self.assertTrue(destinations[0].name.endswith("- feature1.mkv"))
+
+    def test_a_job_recorded_before_any_of_this_existed_is_read_as_before(self):
+        destinations = destinations_for(build_job(), source_count=1, extension="mkv")
+
+        self.assertEqual(
+            destinations, [Path("Movies/The Matrix (1999)/The Matrix (1999).mkv")]
+        )
+
+    def test_a_name_that_would_break_a_share_is_cleaned_up(self):
+        job = build_job(
+            title_roles=(
+                self.THE_FILM,
+                TitleRole(extra_folder="Other", extra_name="Alien: Resurrection"),
+            )
+        )
+
+        destinations = destinations_for(job, source_count=2, extension="mkv")
+
+        self.assertEqual(destinations[1].name, "Alien Resurrection.mkv")
 
 
 class EpisodeLayoutTests(unittest.TestCase):

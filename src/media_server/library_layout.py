@@ -8,6 +8,7 @@ The names follow Plex's own conventions, because Plex matches on them:
 
     Movies/The Matrix (1999)/The Matrix (1999).mp4
     Movies/Fellowship (2001)/Fellowship (2001) - part2.mp4
+    Movies/District 9 (2009)/Other/Commentary.mkv
     TV/Firefly/Season 01/Firefly - s01e03.mp4
 """
 
@@ -17,12 +18,17 @@ from pathlib import Path
 
 from .file_names import safe_file_component
 from .job_catalog import Job
+from .title_roles import TitleRole
 
 MOVIES_FOLDER = "Movies"
 TV_FOLDER = "TV"
 
 DEFAULT_SEASON_NUMBER = 1
 UNTITLED_NAME = "Untitled"
+
+# Plex's catch-all heading, used here when a role reaches the library without
+# naming one. Anything Plex does not recognise it scans as a film instead.
+OTHER_EXTRA_FOLDER = "Other"
 
 
 def destinations_for(job: Job, source_count: int, extension: str) -> list[Path]:
@@ -36,22 +42,61 @@ def destinations_for(job: Job, source_count: int, extension: str) -> list[Path]:
 
 
 def film_destinations(job: Job, source_count: int, extension: str) -> list[Path]:
-    """A film is normally one file, but a disc can hold more than one film.
+    """A film is normally one file, but a disc holds extras and sometimes two films.
 
-    A double feature is the common case, and the two are not parts of one
-    film. Each gets its own folder so Plex treats them as the separate movies
-    they are rather than stacking them into a four hour Iron Man.
+    The rip says which is which, because it is the only part of the pipeline
+    that saw the disc. Its answer is matched against the files by position, so
+    it is only usable when there is one of each: a plan that disagrees about
+    how many files there are is a plan about some other rip, and following it
+    would rename every file after the first disagreement.
+
+    Without a usable plan this falls back to what it did before any of this
+    existed, which is to read more than one file as a double feature. That is
+    the right reading of a job recorded by an older version, where a second
+    feature-length title was the only reason to produce a second file.
 
     A film genuinely split across discs is a different shape: one title per
     disc, with the part number coming from the disc label rather than from how
     many files came off one disc.
     """
+    if len(job.title_roles) == source_count:
+        return [role_destination(job, role, extension) for role in job.title_roles]
+
     if source_count <= 1:
         return [film_destination(job, extension)]
     return [
         separate_feature_destination(job, extension, feature_number=offset + 1)
         for offset in range(source_count)
     ]
+
+
+def role_destination(job: Job, role: TitleRole, extension: str) -> Path:
+    """Where one ripped title belongs, given what the rip decided it was."""
+    if role.is_extra:
+        return extra_destination(job, role, extension)
+    if role.feature_number:
+        return separate_feature_destination(job, extension, role.feature_number)
+    return film_destination(job, extension)
+
+
+def extra_destination(job: Job, role: TitleRole, extension: str) -> Path:
+    """A commentary cut or a featurette, inside the film's own folder.
+
+    Plex reads the folder name rather than the file name here, which is why
+    the subfolder form is used: a mis-typed inline "-featurette" suffix leaves
+    Plex scanning the file as a film in its own right and inventing a movie
+    nobody owns, while a wrong folder only files the extra under the wrong
+    heading.
+    """
+    extra_folder = safe_file_component(role.extra_folder) or OTHER_EXTRA_FOLDER
+    extra_name = safe_file_component(role.extra_name) or UNTITLED_NAME
+
+    return (
+        Path(MOVIES_FOLDER)
+        / film_folder_name(job)
+        / extra_folder
+        / f"{extra_name}.{extension}"
+    )
 
 
 def separate_feature_destination(

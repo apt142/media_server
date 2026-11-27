@@ -507,6 +507,16 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Take one film rather than every feature-length title on the disc",
     )
     rip_command.add_argument(
+        "--double-feature",
+        action="store_true",
+        dest="is_double_feature",
+        help=(
+            "This disc really does hold two films. Without it, a second title "
+            "of film length is taken as the commentary version and filed as an "
+            "extra beside the film rather than as a second movie"
+        ),
+    )
+    rip_command.add_argument(
         "--again",
         action="store_true",
         dest="is_rerip_allowed",
@@ -656,6 +666,7 @@ def run_command(arguments: argparse.Namespace, commands: PipelineCommands) -> in
             RipSettings(
                 minimum_feature_seconds=arguments.minimum_feature_minutes * 60,
                 is_main_feature_only=arguments.is_main_feature_only,
+                is_double_feature=arguments.is_double_feature,
                 is_rerip_allowed=arguments.is_rerip_allowed,
                 is_trying_harder=arguments.is_trying_harder,
                 is_keeping_subtitles=arguments.is_keeping_subtitles,

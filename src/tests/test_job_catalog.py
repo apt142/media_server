@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from media_server.job_catalog import JobCatalog, JobState, RippedDisc
+from media_server.title_roles import TitleRole
 
 
 class JobCatalogTestCase(unittest.TestCase):
@@ -312,31 +313,65 @@ class OlderCatalogTests(JobCatalogTestCase):
     only by being added on the way in.
     """
 
-    def _catalog_without_the_subtitle_column(self) -> Path:
+    def _catalog_without(self, column_name: str) -> Path:
         self._record_disc()
         catalog_path = self.catalog.catalog_path
         self.catalog._connection.execute(
-            "ALTER TABLE jobs DROP COLUMN is_keeping_subtitles"
+            f"ALTER TABLE jobs DROP COLUMN {column_name}"
         )
         self.catalog.close()
         return catalog_path
 
     def test_a_catalog_missing_a_column_gains_it_on_opening(self):
-        catalog_path = self._catalog_without_the_subtitle_column()
+        catalog_path = self._catalog_without("is_keeping_subtitles")
 
         with JobCatalog(catalog_path) as reopened_catalog:
             job = reopened_catalog.job_with_id(1)
 
         self.assertFalse(job.is_keeping_subtitles)
 
+    def test_a_catalog_missing_the_title_roles_reads_them_as_nothing_said(self):
+        catalog_path = self._catalog_without("title_roles")
+
+        with JobCatalog(catalog_path) as reopened_catalog:
+            job = reopened_catalog.job_with_id(1)
+
+        self.assertEqual(job.title_roles, ())
+
     def test_the_jobs_already_in_it_are_left_alone(self):
-        catalog_path = self._catalog_without_the_subtitle_column()
+        catalog_path = self._catalog_without("is_keeping_subtitles")
 
         with JobCatalog(catalog_path) as reopened_catalog:
             job = reopened_catalog.job_with_id(1)
 
         self.assertEqual(job.disc_label, self.DISC_LABEL)
         self.assertEqual(job.state, JobState.STAGED)
+
+
+class TitleRoleRecordingTests(JobCatalogTestCase):
+    """What each file is has to survive the gap between ripping and transcoding."""
+
+    def test_the_roles_come_back_in_the_order_they_were_ripped(self):
+        roles = (
+            TitleRole(),
+            TitleRole(extra_folder="Other", extra_name="Commentary"),
+        )
+
+        job_id = self.catalog.record_ripped_disc(
+            RippedDisc(
+                disc_label=self.DISC_LABEL,
+                media_kind=self.MEDIA_KIND,
+                staged_path=self.staging_root / self.DISC_LABEL,
+                title_roles=roles,
+            )
+        )
+
+        self.assertEqual(self.catalog.job_with_id(job_id).title_roles, roles)
+
+    def test_a_disc_recorded_without_roles_has_none(self):
+        job_id = self._record_disc()
+
+        self.assertEqual(self.catalog.job_with_id(job_id).title_roles, ())
 
 
 class SharingTheCatalogBetweenProcessesTests(JobCatalogTestCase):

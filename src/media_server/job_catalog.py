@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 
+from .title_roles import TitleRole, roles_as_text, roles_from_text
+
 
 class JobState(StrEnum):
     STAGED = "staged"
@@ -68,6 +70,11 @@ class RippedDisc:
     # then nothing else remembers that this one was asked for.
     is_keeping_subtitles: bool = False
 
+    # What each ripped file is: the film, one of two films, or an extra that
+    # belongs beside the film. One entry per file, in the order they were
+    # ripped. Empty for a TV disc, where the episode numbers say it instead.
+    title_roles: tuple[TitleRole, ...] = ()
+
     # Where this disc sits in a season. Episodes are numbered from
     # first_episode_number so that disc two carries on where disc one stopped.
     season_number: int | None = None
@@ -104,6 +111,7 @@ class Job:
     attempt_count: int
     disc_format: str = DVD_DISC_FORMAT
     is_keeping_subtitles: bool = False
+    title_roles: tuple[TitleRole, ...] = ()
     season_number: int | None = None
     first_episode_number: int = 1
     episode_count: int = 0
@@ -168,6 +176,7 @@ SCHEMA_STATEMENTS = (
         attempt_count   INTEGER NOT NULL DEFAULT 0,
         disc_format     TEXT    NOT NULL DEFAULT 'dvd',
         is_keeping_subtitles INTEGER NOT NULL DEFAULT 0,
+        title_roles     TEXT    NOT NULL DEFAULT '',
         season_number   INTEGER,
         first_episode_number INTEGER NOT NULL DEFAULT 1,
         episode_count   INTEGER NOT NULL DEFAULT 0,
@@ -182,7 +191,10 @@ SCHEMA_STATEMENTS = (
 # Columns added after the table was first written. CREATE TABLE IF NOT EXISTS
 # does nothing to a database that already has the table, so a catalogue with
 # jobs in it never sees a new column without being told about it here.
-ADDED_COLUMNS = (("is_keeping_subtitles", "INTEGER NOT NULL DEFAULT 0"),)
+ADDED_COLUMNS = (
+    ("is_keeping_subtitles", "INTEGER NOT NULL DEFAULT 0"),
+    ("title_roles", "TEXT NOT NULL DEFAULT ''"),
+)
 
 
 class JobCatalog:
@@ -254,10 +266,10 @@ class JobCatalog:
             INSERT INTO jobs (
                 disc_label, media_kind, title, year, part_number, state,
                 staged_path, disc_fingerprint, disc_format, is_keeping_subtitles,
-                season_number, first_episode_number, episode_count,
+                title_roles, season_number, first_episode_number, episode_count,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 ripped_disc.disc_label,
@@ -270,6 +282,7 @@ class JobCatalog:
                 ripped_disc.disc_fingerprint,
                 ripped_disc.disc_format,
                 int(ripped_disc.is_keeping_subtitles),
+                roles_as_text(ripped_disc.title_roles),
                 ripped_disc.season_number,
                 ripped_disc.first_episode_number,
                 ripped_disc.episode_count,
@@ -469,6 +482,7 @@ def _job_from_row(row: sqlite3.Row) -> Job:
         attempt_count=int(row["attempt_count"]),
         disc_format=row["disc_format"],
         is_keeping_subtitles=bool(row["is_keeping_subtitles"]),
+        title_roles=roles_from_text(row["title_roles"]),
         season_number=row["season_number"],
         first_episode_number=int(row["first_episode_number"]),
         episode_count=int(row["episode_count"]),

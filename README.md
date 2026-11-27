@@ -287,6 +287,27 @@ Or install it as a background service and stop typing anything at all — put a 
 ./media-server install-agents
 ```
 
+A film disc gives you the film plus whatever else is worth keeping, filed where Plex looks for extras:
+
+```
+Movies/District 9 (2009)/District 9 (2009).mkv
+Movies/District 9 (2009)/Other/Commentary.mkv
+Movies/District 9 (2009)/Behind The Scenes/Title 02 (42m).mkv
+Movies/District 9 (2009)/Featurettes/Title 05 (12m).mkv
+```
+
+The commentary version is the one worth knowing about. It runs the film's exact length and differs only in carrying another audio track, so it is the *larger* file — which is why ripping the film used to mean ripping the commentary by mistake. Both are kept now, and the smaller one is taken as the film.
+
+Which heading an extra lands under is a guess from how long it runs, because that is all a disc scan carries. Rename anything filed wrongly; Plex reads the folder, not the file name. Anything under five minutes is left on the disc, which is what keeps menu loops and FBI warnings out.
+
+If the disc genuinely holds two films rather than a film and a commentary, say so, or the second one ends up in the first one's extras:
+
+```bash
+./media-server rip --double-feature
+```
+
+The rip warns you when that might be the case, so you are not expected to remember.
+
 **[src/README.md](src/README.md) is the full documentation** for this: every command, how the queue works, how discs are recognised, what happens when the library drive is unplugged, and how to run it unattended.
 
 ---

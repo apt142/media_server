@@ -8,7 +8,7 @@ from media_server.job_catalog import JobCatalog, JobState
 from media_server.makemkv import MakeMkv
 from media_server.file_names import safe_file_component
 from media_server.makemkv import DiscTitle
-from media_server.rip_worker import RipSettings, RipWorker, without_repeated_features
+from media_server.rip_worker import RipSettings, RipWorker
 from media_server.volume_space import VolumeSpace
 from tests import makemkv_fixtures
 from tests.fake_drive import RecordingDiscDrive
@@ -64,12 +64,13 @@ class RipWorkerTestCase(unittest.TestCase):
 
 
 class RippingAFilmTests(RipWorkerTestCase):
-    def test_only_the_feature_is_ripped(self):
+    def test_the_film_comes_off_along_with_the_extras_worth_keeping(self):
+        """Titles 1 and 2 run ten and five minutes; title 3 runs three and is junk."""
         outcome = self._worker(makemkv_fixtures.FILM_BLURAY).rip_disc_in_drive()
 
         self.assertTrue(outcome.is_ripped)
-        self.assertEqual(self.fake_command.ripped_title_ids, [0])
-        self.assertEqual(len(outcome.ripped_files), 1)
+        self.assertEqual(self.fake_command.ripped_title_ids, [0, 1, 2])
+        self.assertEqual(len(outcome.ripped_files), 3)
 
     def test_the_job_is_queued_for_transcoding(self):
         outcome = self._worker(makemkv_fixtures.FILM_BLURAY).rip_disc_in_drive()
@@ -89,7 +90,7 @@ class RippingAFilmTests(RipWorkerTestCase):
         job = self.catalog.job_with_id(outcome.job_id)
         self.assertEqual(job.media_kind, "film")
         self.assertEqual(job.title, "The Untouchables")
-        self.assertEqual(self.fake_command.ripped_title_ids, [0])
+        self.assertEqual(self.fake_command.ripped_title_ids, [0, 1, 2])
 
     def test_the_disc_is_ejected_as_soon_as_the_rip_is_done(self):
         self._worker(makemkv_fixtures.FILM_BLURAY).rip_disc_in_drive()
@@ -112,19 +113,55 @@ class RippingAFilmTests(RipWorkerTestCase):
 
 
 class DoubleFeatureTests(RipWorkerTestCase):
-    """Two films on one disc. Missing one is far worse than ripping one extra."""
+    """Two films on one disc, which only --double-feature can tell us about.
 
-    def test_both_films_are_ripped(self):
-        outcome = self._worker(makemkv_fixtures.DOUBLE_FEATURE_DVD).rip_disc_in_drive()
+    Both titles come off the disc either way. What changes is whether the
+    second one is filed as a film or as an extra beside the first.
+    """
+
+    DOUBLE_FEATURE = RipSettings(is_double_feature=True)
+
+    def test_both_titles_are_ripped_without_the_flag(self):
+        outcome = self._worker(
+            makemkv_fixtures.DOUBLE_FEATURE_DVD
+        ).rip_disc_in_drive()
 
         self.assertTrue(outcome.is_ripped)
         self.assertEqual(self.fake_command.ripped_title_ids, [0, 1])
-        self.assertEqual(len(outcome.ripped_files), 2)
 
-    def test_it_says_it_found_more_than_one_film(self):
+    def test_both_titles_are_ripped_with_the_flag(self):
+        outcome = self._worker(
+            makemkv_fixtures.DOUBLE_FEATURE_DVD, settings=self.DOUBLE_FEATURE
+        ).rip_disc_in_drive()
+
+        self.assertTrue(outcome.is_ripped)
+        self.assertEqual(self.fake_command.ripped_title_ids, [0, 1])
+
+    def test_the_flag_makes_the_second_title_a_film_of_its_own(self):
+        outcome = self._worker(
+            makemkv_fixtures.DOUBLE_FEATURE_DVD, settings=self.DOUBLE_FEATURE
+        ).rip_disc_in_drive()
+
+        job = self.catalog.job_with_id(outcome.job_id)
+        self.assertEqual(
+            [role.feature_number for role in job.title_roles], [1, 2]
+        )
+
+    def test_without_the_flag_the_second_title_is_kept_as_an_extra(self):
+        outcome = self._worker(
+            makemkv_fixtures.DOUBLE_FEATURE_DVD
+        ).rip_disc_in_drive()
+
+        job = self.catalog.job_with_id(outcome.job_id)
+        self.assertEqual(
+            [role.is_extra for role in job.title_roles], [True, False]
+        )
+
+    def test_an_extra_that_could_be_a_film_points_at_the_flag(self):
+        """The one wrong guess that can bury a whole film, so it is said aloud."""
         self._worker(makemkv_fixtures.DOUBLE_FEATURE_DVD).rip_disc_in_drive()
 
-        self.assertIn("double feature", "\n".join(self.announced_lines))
+        self.assertIn("--double-feature", "\n".join(self.announced_lines))
 
     def test_main_feature_only_takes_one_of_them(self):
         worker = self._worker(
@@ -136,21 +173,18 @@ class DoubleFeatureTests(RipWorkerTestCase):
 
         self.assertEqual(len(outcome.ripped_files), 1)
 
-    def test_a_longer_threshold_can_rule_the_shorter_film_out(self):
+    def test_a_longer_threshold_stops_calling_either_of_them_a_film(self):
         """Both run about 72 minutes, so 75 leaves neither at feature length."""
         worker = self._worker(
             makemkv_fixtures.DOUBLE_FEATURE_DVD,
-            settings=RipSettings(minimum_feature_seconds=75 * 60),
+            settings=RipSettings(
+                minimum_feature_seconds=75 * 60, is_double_feature=True
+            ),
         )
 
         outcome = worker.rip_disc_in_drive()
 
         self.assertEqual(len(outcome.ripped_files), 1)
-
-    def test_a_single_feature_disc_is_unaffected(self):
-        outcome = self._worker(makemkv_fixtures.FILM_BLURAY).rip_disc_in_drive()
-
-        self.assertEqual(self.fake_command.ripped_title_ids, [0])
 
     def test_a_short_film_still_gets_ripped_when_nothing_reaches_feature_length(self):
         worker = self._worker(
@@ -161,7 +195,7 @@ class DoubleFeatureTests(RipWorkerTestCase):
         outcome = worker.rip_disc_in_drive()
 
         self.assertTrue(outcome.is_ripped)
-        self.assertEqual(len(outcome.ripped_files), 1)
+        self.assertEqual(self.fake_command.ripped_title_ids[0], 0)
 
 
 class RippingATvDiscTests(RipWorkerTestCase):
@@ -282,7 +316,7 @@ class RippingADiscAgainTests(RipWorkerTestCase):
         second_outcome = self._rip_again()
 
         self.assertTrue(second_outcome.is_ripped)
-        self.assertEqual(self.fake_command.ripped_title_ids, [0])
+        self.assertEqual(self.fake_command.ripped_title_ids, [0, 1, 2])
 
     def test_the_first_attempt_is_forgotten_rather_than_left_as_a_second_job(self):
         first_outcome = self._worker(makemkv_fixtures.FILM_BLURAY).rip_disc_in_drive()
@@ -489,6 +523,11 @@ class NamingTheDiscTests(RipWorkerTestCase):
 
 
 class UnreadableDiscTests(RipWorkerTestCase):
+    # Every title the Blu-ray fixture offers. A rip only fails outright when
+    # none of them comes off, and the film disc now yields extras as well as
+    # the film, so refusing title 0 alone leaves a job behind.
+    NOTHING_WILL_RIP = (0, 1, 2, 3)
+
     def test_a_disc_with_no_titles_is_reported_not_ripped(self):
         outcome = self._worker(makemkv_fixtures.UNREADABLE_DISC).rip_disc_in_drive()
 
@@ -511,7 +550,7 @@ class UnreadableDiscTests(RipWorkerTestCase):
 
     def test_a_disc_where_every_title_fails_records_no_job(self):
         worker = self._worker(
-            makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=(0, 1, 2, 3)
+            makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=self.NOTHING_WILL_RIP
         )
 
         outcome = worker.rip_disc_in_drive()
@@ -524,7 +563,7 @@ class UnreadableDiscTests(RipWorkerTestCase):
         """The failure message promises the reason is above it, so it has to be."""
         worker = self._worker(
             makemkv_fixtures.FILM_BLURAY,
-            unreadable_title_ids=(0,),
+            unreadable_title_ids=self.NOTHING_WILL_RIP,
             rip_output=makemkv_fixtures.REFUSED_TITLE_OUTPUT,
         )
 
@@ -537,7 +576,7 @@ class UnreadableDiscTests(RipWorkerTestCase):
     def test_an_expired_key_says_so_rather_than_just_would_not_decrypt(self):
         worker = self._worker(
             makemkv_fixtures.FILM_BLURAY,
-            unreadable_title_ids=(0,),
+            unreadable_title_ids=self.NOTHING_WILL_RIP,
             rip_output=makemkv_fixtures.EXPIRED_KEY_OUTPUT,
         )
 
@@ -551,7 +590,7 @@ class UnreadableDiscTests(RipWorkerTestCase):
         is what happens when the drive drops off the bus mid-rip."""
         worker = self._worker(
             makemkv_fixtures.FILM_BLURAY,
-            unreadable_title_ids=(0,),
+            unreadable_title_ids=self.NOTHING_WILL_RIP,
             rip_output=makemkv_fixtures.DRIVE_DROPOUT_OUTPUT,
         )
 
@@ -563,7 +602,7 @@ class UnreadableDiscTests(RipWorkerTestCase):
     def test_a_damaged_disc_is_named_as_the_cause(self):
         worker = self._worker(
             makemkv_fixtures.FILM_BLURAY,
-            unreadable_title_ids=(0,),
+            unreadable_title_ids=self.NOTHING_WILL_RIP,
             rip_output=makemkv_fixtures.DAMAGED_DISC_OUTPUT,
         )
 
@@ -572,14 +611,18 @@ class UnreadableDiscTests(RipWorkerTestCase):
         self.assertIn("damaged patch", outcome.message)
 
     def test_a_failure_nobody_recognises_still_points_at_the_messages(self):
-        worker = self._worker(makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=(0,))
+        worker = self._worker(
+            makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=self.NOTHING_WILL_RIP
+        )
 
         outcome = worker.rip_disc_in_drive()
 
         self.assertIn("messages are above", outcome.message)
 
     def test_a_failed_rip_leaves_nothing_behind_in_staging(self):
-        worker = self._worker(makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=(0,))
+        worker = self._worker(
+            makemkv_fixtures.FILM_BLURAY, unreadable_title_ids=self.NOTHING_WILL_RIP
+        )
 
         worker.rip_disc_in_drive()
 
@@ -607,7 +650,7 @@ class NotEnoughRoomTests(RipWorkerTestCase):
             worker.rip_disc_in_drive()
 
         announced_output = "\n".join(self.announced_lines)
-        self.assertIn("needs about 37 GB", announced_output)
+        self.assertIn("needs about 39 GB", announced_output)
         self.assertIn("free  0.0 GB in staging", announced_output)
 
 
@@ -653,7 +696,7 @@ class TryingHarderTests(RipWorkerTestCase):
     def test_the_copy_is_deleted_even_when_no_title_would_rip(self):
         worker = self._worker(
             makemkv_fixtures.FILM_BLURAY,
-            unreadable_title_ids=(0,),
+            unreadable_title_ids=(0, 1, 2, 3),
             settings=self.TRYING_HARDER,
         )
 
@@ -683,7 +726,7 @@ class TryingHarderTests(RipWorkerTestCase):
         worker.rip_disc_in_drive()
 
         self.assertEqual(self.fake_command.copied_destinations, [])
-        self.assertEqual(self.fake_command.ripped_sources, ["disc:0"])
+        self.assertEqual(set(self.fake_command.ripped_sources), {"disc:0"})
 
 
 class MultiAngleDiscTests(RipWorkerTestCase):
@@ -704,59 +747,17 @@ class MultiAngleDiscTests(RipWorkerTestCase):
         self._worker(makemkv_fixtures.MULTI_ANGLE_DVD).rip_disc_in_drive()
 
         announced_output = "\n".join(self.announced_lines)
-        self.assertIn("same film more than once", announced_output)
+        self.assertIn("same thing more than once", announced_output)
 
     def test_a_real_double_feature_still_gets_both_films(self):
         """The guard against repeats must not cost the case it sits next to."""
         outcome = self._worker(
-            makemkv_fixtures.DOUBLE_FEATURE_DVD
+            makemkv_fixtures.DOUBLE_FEATURE_DVD,
+            settings=RipSettings(is_double_feature=True),
         ).rip_disc_in_drive()
 
         self.assertEqual(self.fake_command.ripped_title_ids, [0, 1])
         self.assertEqual(len(outcome.ripped_files), 2)
-
-
-class RepeatedFeatureTests(unittest.TestCase):
-    """Repeats match on the exact second and the exact byte, as angles do."""
-
-    def _title(self, title_id: int, length_seconds: int, size_bytes: int) -> DiscTitle:
-        return DiscTitle(
-            title_id=title_id, length_seconds=length_seconds, size_bytes=size_bytes
-        )
-
-    def test_every_copy_beyond_the_first_is_dropped(self):
-        angles = [self._title(index, 7449, 7301444403) for index in range(3)]
-
-        kept = without_repeated_features(angles)
-
-        self.assertEqual([title.title_id for title in kept], [0])
-
-    def test_same_length_but_a_different_size_keeps_both(self):
-        """This used to keep the larger, which threw films away.
-
-        A commentary cut runs the film's exact length and is bigger for the
-        extra audio track, so "keep the largest" reliably kept the commentary
-        and dropped the film. Nothing in a scan tells the two apart, so the
-        sorting is left to whoever watches them.
-        """
-        titles = [
-            self._title(0, 7449, 7_000_000_000),
-            self._title(1, 7449, 7_301_444_403),
-        ]
-
-        kept = without_repeated_features(titles)
-
-        self.assertEqual([title.title_id for title in kept], [0, 1])
-
-    def test_titles_of_different_lengths_are_all_kept_in_disc_order(self):
-        titles = [
-            self._title(0, 4324, 3_000_000_000),
-            self._title(1, 4360, 3_100_000_000),
-        ]
-
-        kept = without_repeated_features(titles)
-
-        self.assertEqual([title.title_id for title in kept], [0, 1])
 
 
 class FolderNamingTests(unittest.TestCase):
@@ -780,21 +781,37 @@ class FolderNamingTests(unittest.TestCase):
 class CommentaryCutTests(RipWorkerTestCase):
     """A commentary cut runs the film's exact length, so both get ripped."""
 
-    def test_both_the_film_and_its_commentary_cut_are_taken(self):
-        """Nothing in a scan says which is which, so the choice is not made here."""
-        worker = self._worker(makemkv_fixtures.FILM_WITH_COMMENTARY_CUT)
-
-        outcome = worker.rip_disc_in_drive()
-
-        self.assertEqual(len(outcome.ripped_files), 2)
-
-    def test_the_longer_file_does_not_displace_the_film(self):
-        """Keeping the larger of two same-length titles kept the commentary."""
+    def test_the_film_the_commentary_and_the_featurette_are_all_taken(self):
+        """Titles 0 and 1 run 1:52:31 apiece; title 2 is an eight minute extra."""
         worker = self._worker(makemkv_fixtures.FILM_WITH_COMMENTARY_CUT)
 
         worker.rip_disc_in_drive()
 
-        self.assertEqual(self.fake_command.ripped_title_ids, [0, 1])
+        self.assertEqual(self.fake_command.ripped_title_ids, [0, 1, 2])
+
+    def test_the_longer_file_does_not_displace_the_film(self):
+        """Keeping the larger of two same-length titles kept the commentary."""
+        outcome = self._worker(
+            makemkv_fixtures.FILM_WITH_COMMENTARY_CUT
+        ).rip_disc_in_drive()
+
+        job = self.catalog.job_with_id(outcome.job_id)
+        self.assertFalse(job.title_roles[0].is_extra)
+
+    def test_the_commentary_is_filed_beside_the_film_rather_than_as_one(self):
+        outcome = self._worker(
+            makemkv_fixtures.FILM_WITH_COMMENTARY_CUT
+        ).rip_disc_in_drive()
+
+        job = self.catalog.job_with_id(outcome.job_id)
+        self.assertEqual(job.title_roles[1].extra_folder, "Other")
+        self.assertEqual(job.title_roles[1].extra_name, "Commentary")
+
+    def test_the_commentary_does_not_set_off_the_double_feature_warning(self):
+        """It runs feature length by definition, so warning about it cries wolf."""
+        self._worker(makemkv_fixtures.FILM_WITH_COMMENTARY_CUT).rip_disc_in_drive()
+
+        self.assertNotIn("--double-feature", "\n".join(self.announced_lines))
 
     def test_a_title_matching_to_the_byte_is_still_only_taken_once(self):
         """The multi-angle disc must keep working: it matches on size as well."""

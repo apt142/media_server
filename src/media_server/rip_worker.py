@@ -21,6 +21,7 @@ from .disc_classifier import (
     season_from_disc_label,
     verdict_asked_for,
 )
+from .disc_contents import PlannedTitle, plan_film_contents, without_repeated_titles
 from .disc_drive import DiscDrive
 from .file_names import safe_file_component
 from .job_catalog import Job, JobCatalog, JobState, RippedDisc
@@ -35,6 +36,7 @@ from .makemkv import (
     explain_failure,
     is_copy_unfinished,
 )
+from .title_roles import TitleRole
 from .volume_space import space_at
 
 RAW_FOLDER_NAME = "raw"
@@ -65,6 +67,14 @@ class RipSettings:
 
     minimum_feature_seconds: int = FEATURE_LENGTH_SECONDS
     is_main_feature_only: bool = False
+
+    # Whether a second feature-length title is a second film. Off by default,
+    # because a disc offering two titles of film length is far more often one
+    # film and its commentary version than it is two films, and reading a
+    # commentary as a film puts two entries in Plex that can only be told apart
+    # by playing them. Said out loud for the discs that really are two films,
+    # where nothing readable off the disc could have worked it out.
+    is_double_feature: bool = False
 
     # Rip a disc that has already been through, throwing away what the first
     # attempt produced. Off by default: feeding a stack of discs through means
@@ -120,31 +130,17 @@ def copy_failure_message(backup: BackupResult) -> str:
     return f"Could not copy the disc. {explain_failure(backup.messages)}"
 
 
-def without_repeated_features(feature_titles: list[DiscTitle]) -> list[DiscTitle]:
-    """One title per distinct runtime and size, keeping the first of any repeats.
-
-    A multi-angle DVD lists every angle as its own title, and from a scan they
-    are indistinguishable: the same runtime to the second and the same size to
-    the byte. Star Wars does exactly this, and taking every angle put the film
-    on the shelf three times at seven gigabytes a copy.
-
-    Size has to match as well as runtime, because a commentary cut runs the
-    same length as the film and differs only in carrying another audio track.
-    Collapsing on runtime alone threw the film away and kept the commentary,
-    which is the one outcome worse than keeping both: an extra file is deleted
-    in a second, while a film nobody ripped is not missed until it is wanted.
-    """
-    first_of_each: dict[tuple[int, int], DiscTitle] = {}
-    for title in feature_titles:
-        first_of_each.setdefault((title.length_seconds, title.size_bytes), title)
-    return sorted(first_of_each.values(), key=lambda title: title.title_id)
-
-
 @dataclass
 class RipAttempt:
     """What came off a disc, and what MakeMKV said about what did not."""
 
     ripped_files: list[Path] = field(default_factory=list)
+
+    # What each ripped file is, in step with ripped_files. A title that would
+    # not decrypt adds to neither list, so the two cannot drift out of line and
+    # leave the library naming the making-of after the film.
+    ripped_roles: list[TitleRole] = field(default_factory=list)
+
     refusal_messages: list[str] = field(default_factory=list)
 
 
@@ -270,17 +266,19 @@ class RipWorker:
         disc has been copied first, where the label still has to match the one
         the catalogue already knows.
         """
-        titles_to_rip = self._titles_to_rip(title_scan, verdict)
-        if not titles_to_rip:
+        planned_titles = self._titles_to_rip(title_scan, verdict)
+        if not planned_titles:
             return RipOutcome(message="Nothing on this disc looks worth ripping.")
 
-        self._announce_multiple_features(verdict, titles_to_rip)
+        titles_to_rip = [planned.title for planned in planned_titles]
+        self._announce_repeated_titles(title_scan, verdict)
+        self._announce_plan(verdict, planned_titles)
         self._announce_long_episodes(verdict, titles_to_rip)
 
         if not self._has_room_for(title_scan.total_size_bytes(titles_to_rip)):
             return RipOutcome(message=self._no_room_message(titles_to_rip))
 
-        return self._rip_and_record(disc_scan, verdict, titles_to_rip, reader)
+        return self._rip_and_record(disc_scan, verdict, planned_titles, reader)
 
     def _rip_through_copy(
         self, disc_scan: DiscScan, verdict: DiscVerdict
@@ -408,58 +406,102 @@ class RipWorker:
 
     def _titles_to_rip(
         self, disc_scan: DiscScan, verdict: DiscVerdict
-    ) -> list[DiscTitle]:
-        """Every episode on a TV disc, or every film on a film disc."""
+    ) -> list[PlannedTitle]:
+        """Every episode on a TV disc, or the film and its extras on a film disc."""
         if verdict.is_show:
-            return DiscClassifier(disc_scan).episodes_to_rip()
-        return self._film_titles(disc_scan)
+            return [
+                PlannedTitle(title=episode)
+                for episode in DiscClassifier(disc_scan).episodes_to_rip()
+            ]
 
-    def _film_titles(self, disc_scan: DiscScan) -> list[DiscTitle]:
-        """Every feature-length title, not only the longest one.
+        return plan_film_contents(
+            disc_scan,
+            minimum_feature_seconds=self.settings.minimum_feature_seconds,
+            is_double_feature=self.settings.is_double_feature,
+            is_main_feature_only=self.settings.is_main_feature_only,
+        )
 
-        Double features are common and nothing on the disc reliably separates
-        two films from one film and its commentary cut. Taking both costs a
-        file somebody deletes in a second; taking one costs a film that was
-        never ripped and will not be noticed until it is wanted.
-
-        Falling back to the single best guess matters for a short film, where
-        nothing on the disc reaches feature length at all.
-        """
-        if not self.settings.is_main_feature_only:
-            feature_titles = disc_scan.feature_titles(
-                self.settings.minimum_feature_seconds
-            )
-            if feature_titles:
-                return self._single_copy_of_each(feature_titles)
-
-        single_feature = disc_scan.feature_title()
-        if single_feature is None:
-            return []
-        return [single_feature]
-
-    def _single_copy_of_each(
-        self, feature_titles: list[DiscTitle]
-    ) -> list[DiscTitle]:
-        """Drop the repeats a disc lists as separate titles, and say so."""
-        distinct_titles = without_repeated_features(feature_titles)
-        repeat_count = len(feature_titles) - len(distinct_titles)
-        if repeat_count:
-            self.announce(
-                f"Skipping {repeat_count} title(s) that match another to the "
-                "second and to the byte, so the disc is offering the same film "
-                "more than once."
-            )
-        return distinct_titles
-
-    def _announce_multiple_features(
-        self, verdict: DiscVerdict, titles_to_rip: list[DiscTitle]
+    def _announce_repeated_titles(
+        self, disc_scan: DiscScan, verdict: DiscVerdict
     ) -> None:
-        if verdict.is_show or len(titles_to_rip) < 2:
+        """Say when the disc offered the same thing more than once."""
+        if verdict.is_show:
             return
+
+        repeat_count = len(disc_scan.titles) - len(
+            without_repeated_titles(disc_scan.titles)
+        )
+        if not repeat_count:
+            return
+
         self.announce(
-            f"{len(titles_to_rip)} titles run past "
-            f"{self.settings.minimum_feature_minutes} minutes, so this looks like a "
-            "double feature. Ripping all of them."
+            f"Skipping {repeat_count} title(s) that match another to the "
+            "second and to the byte, so the disc is offering the same thing "
+            "more than once."
+        )
+
+    def _announce_plan(
+        self, verdict: DiscVerdict, planned_titles: list[PlannedTitle]
+    ) -> None:
+        """Say what each title is being taken as, and own up to the guesswork.
+
+        Every heading here comes from a runtime, because a scan carries nothing
+        else to go on. Showing the decision is what makes it correctable: a
+        featurette filed as a making-of is a rename once somebody knows it
+        happened, and silently invisible until then.
+        """
+        if verdict.is_show or len(planned_titles) < 2:
+            return
+
+        extra_count = sum(1 for planned in planned_titles if planned.is_extra)
+        film_count = len(planned_titles) - extra_count
+
+        if film_count > 1:
+            self.announce(
+                f"{film_count} titles run past "
+                f"{self.settings.minimum_feature_minutes} minutes, and "
+                "--double-feature says to take each as its own film."
+            )
+        if extra_count:
+            self.announce(
+                f"Taking {extra_count} extra(s) alongside the film. What each "
+                "one is, is read off its runtime, so rename anything filed wrongly."
+            )
+        for planned in planned_titles:
+            self.announce(
+                f"  title {planned.title.title_id:02d} -> {planned.describe()}"
+            )
+        self._announce_possible_second_film(planned_titles)
+
+    def _announce_possible_second_film(
+        self, planned_titles: list[PlannedTitle]
+    ) -> None:
+        """Point at --double-feature when an extra is long enough to be a film.
+
+        This is the one guess worth interrupting for. Everything else filed
+        wrongly is a rename; this one can bury a whole second film in the first
+        film's extras, where nobody goes looking.
+        """
+        if self.settings.is_double_feature:
+            return
+
+        possible_films = [
+            planned for planned in planned_titles if planned.is_possibly_a_film
+        ]
+        if not possible_films:
+            return
+
+        named_titles = ", ".join(
+            f"{planned.title.title_id:02d}" for planned in possible_films
+        )
+        subject = "Title" if len(possible_films) == 1 else "Titles"
+        verb = "runs" if len(possible_films) == 1 else "run"
+
+        self.announce(
+            f"{subject} {named_titles} {verb} past "
+            f"{self.settings.minimum_feature_minutes} minutes, so this could be a "
+            "film rather than an extra. If the disc really holds two films, rip "
+            "it again with --double-feature."
         )
 
     def _announce_long_episodes(
@@ -516,7 +558,7 @@ class RipWorker:
         self,
         disc_scan: DiscScan,
         verdict: DiscVerdict,
-        titles_to_rip: list[DiscTitle],
+        planned_titles: list[PlannedTitle],
         reader: MakeMkv,
     ) -> RipOutcome:
         staged_path = self._staged_path_for(disc_scan)
@@ -529,7 +571,7 @@ class RipWorker:
         # to clean it up by, and the encoder takes everything it finds in this
         # folder, so last time's wreckage would transcode ahead of this rip.
         shutil.rmtree(staged_path, ignore_errors=True)
-        attempt = self._rip_titles(titles_to_rip, staged_path, reader)
+        attempt = self._rip_titles(planned_titles, staged_path, reader)
 
         if not attempt.ripped_files:
             shutil.rmtree(staged_path, ignore_errors=True)
@@ -541,9 +583,7 @@ class RipWorker:
             )
 
         job_id = self.catalog.record_ripped_disc(
-            self._ripped_disc_for(
-                disc_scan, verdict, staged_path, len(attempt.ripped_files)
-            )
+            self._ripped_disc_for(disc_scan, verdict, staged_path, attempt)
         )
         self._eject()
 
@@ -558,7 +598,7 @@ class RipWorker:
         )
 
     def _rip_titles(
-        self, titles_to_rip: list[DiscTitle], staged_path: Path, reader: MakeMkv
+        self, planned_titles: list[PlannedTitle], staged_path: Path, reader: MakeMkv
     ) -> RipAttempt:
         """Decrypt each title, carrying on past any that refuse.
 
@@ -570,7 +610,8 @@ class RipWorker:
         why.
         """
         attempt = RipAttempt()
-        for title in titles_to_rip:
+        for planned in planned_titles:
+            title = planned.title
             self.announce(f"Reading {title.describe()}")
             title_path = staged_path / f"title-{title.title_id:02d}"
 
@@ -581,6 +622,7 @@ class RipWorker:
                 shutil.rmtree(title_path, ignore_errors=True)
                 continue
             attempt.ripped_files.append(rip_result.ripped_file)
+            attempt.ripped_roles.append(planned.role)
 
         return attempt
 
@@ -599,7 +641,7 @@ class RipWorker:
         disc_scan: DiscScan,
         verdict: DiscVerdict,
         staged_path: Path,
-        episode_count: int,
+        attempt: RipAttempt,
     ) -> RippedDisc:
         title = self.settings.forced_title or clean_disc_label(
             disc_scan.disc_label, is_show=verdict.is_show
@@ -616,12 +658,26 @@ class RipWorker:
             disc_fingerprint=disc_scan.fingerprint(),
             disc_format=disc_scan.media_kind,
             is_keeping_subtitles=self.settings.is_keeping_subtitles,
+            title_roles=self._title_roles_for(verdict, attempt),
             season_number=season_number,
             first_episode_number=self.catalog.next_episode_number_for(
                 title, season_number
             ),
-            episode_count=episode_count,
+            episode_count=len(attempt.ripped_files),
         )
+
+    def _title_roles_for(
+        self, verdict: DiscVerdict, attempt: RipAttempt
+    ) -> tuple[TitleRole, ...]:
+        """What each ripped file is, on a film disc. A show numbers its own.
+
+        Episodes are placed by episode number, so recording a row of empty
+        roles for them would store a plan that says nothing while looking from
+        the outside like one that says something.
+        """
+        if verdict.is_show:
+            return ()
+        return tuple(attempt.ripped_roles)
 
     def _release_year_for(self, title: str, verdict: DiscVerdict) -> str:
         """The year the film came out, when it can be looked up, else nothing.
